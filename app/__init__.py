@@ -1,0 +1,1 @@
+"""NoteMind RAG package."""

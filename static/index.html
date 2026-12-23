@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NoteMind — RAG Tabanlı Doküman &amp; Ders Soru-Cevap Asistanı</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; background: #0f172a; color: #f8fafc; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 24px 18px 48px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 20px; }
+    .logo { font-size: 1.5rem; font-weight: 800; color: #38bdf8; }
+    .logo span { font-size: 0.9rem; color: #94a3b8; font-weight: 600; margin-left: 8px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1.35fr; gap: 18px; }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 18px; margin-bottom: 18px; }
+    label { display: block; font-size: 0.84rem; color: #94a3b8; margin-bottom: 5px; font-weight: 600; }
+    input, textarea { width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; margin-bottom: 10px; font-size: 0.92rem; }
+    button { background: #0284c7; color: #fff; border: none; border-radius: 9px; padding: 9px 15px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; }
+    .source-chip { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-top: 8px; font-size: 0.86rem; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #0369a1; font-size: 0.76rem; font-weight: 700; margin-bottom: 6px; }
+    .muted { color: #94a3b8; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="logo">NoteMind <span>RAG Doküman &amp; Ders Soru-Cevap Asistanı</span></div>
+      <div class="muted" id="chunk-status">Yükleniyor...</div>
+    </header>
+
+    <div class="grid-2">
+      <div>
+        <div class="card">
+          <h3 style="margin-bottom:10px;">1. Doküman veya Ders Notu Yükle</h3>
+          <label>PDF veya TXT Dosyası</label>
+          <input id="file-input" type="file" accept=".pdf,.txt,.md" />
+          <button onclick="uploadFile()" style="margin-bottom:14px;">Dosyayı İndeksle</button>
+
+          <label>Veya Doğrudan Metin Ekle</label>
+          <input id="doc-name" placeholder="Belge Adı (ör. Veri_Bilimi_Notlari.txt)" value="Ozel_Not.txt" />
+          <textarea id="doc-text" rows="4" placeholder="Ders notlarını buraya yapıştır..."></textarea>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button onclick="uploadText()">Metni Ekle</button>
+            <button class="secondary" onclick="loadDemo()">Demo Notlarını Yükle</button>
+          </div>
+          <p id="upload-msg" class="muted" style="margin-top:8px;"></p>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-bottom:8px;">Opsiyonel Gemini API Anahtarı</h3>
+          <p class="muted" style="margin-bottom:8px;">Anahtar girilirse Gemini RAG yanıtı üretilir; boş bırakılırsa yerel TF-IDF çıkarımsal RAG motoru çalışır.</p>
+          <input id="api-key" type="password" placeholder="AIza... (İsteğe bağlı)" style="margin-bottom:0;" />
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h3 style="margin-bottom:10px;">2. Kaynaklı Soru Sor</h3>
+          <div style="display:flex; gap:8px;">
+            <input id="question-input" value="Veri sızıntısını önlemek için ne yapılmalıdır?" style="margin:0;" />
+            <button onclick="askQuestion()">Sor</button>
+          </div>
+          <div id="answer-box" style="margin-top:14px; display:none;">
+            <div class="badge" id="answer-mode"></div>
+            <p id="answer-text" style="line-height:1.5; margin-bottom:10px;"></p>
+            <strong style="font-size:0.88rem; color:#38bdf8;">Eşleşen Kaynak Pasajlar:</strong>
+            <div id="sources-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <h3>3. Otomatik Çalışma Soruları (Quiz)</h3>
+            <button class="secondary" onclick="loadQuiz()">Soru Üret</button>
+          </div>
+          <div id="quiz-list" class="muted">İndekslenmiş notlardan çalışma soruları üretmek için "Soru Üret"e basın.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function refreshHealth() {
+      const res = await fetch("/api/health");
+      const data = await res.json();
+      document.getElementById("chunk-status").textContent = `İndekslenen Parça: ${data.indexed_chunks}`;
+    }
+
+    async function uploadFile() {
+      const file = document.getElementById("file-input").files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/documents/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      document.getElementById("upload-msg").textContent = `${data.doc_name} indekslendi (+${data.chunks_added} parça).`;
+      refreshHealth();
+    }
+
+    async function uploadText() {
+      const doc_name = document.getElementById("doc-name").value.trim() || "Not.txt";
+      const content = document.getElementById("doc-text").value.trim();
+      if (content.length < 10) return;
+      const res = await fetch("/api/documents/text", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ doc_name, content })
+      });
+      const data = await res.json();
+      document.getElementById("upload-msg").textContent = `${data.doc_name} eklendi (+${data.chunks_added} parça).`;
+      document.getElementById("doc-text").value = "";
+      refreshHealth();
+    }
+
+    async function loadDemo() {
+      await fetch("/api/documents/demo", { method: "POST" });
+      document.getElementById("upload-msg").textContent = "Demo yapay zekâ ders notları yüklendi.";
+      refreshHealth();
+    }
+
+    async function askQuestion() {
+      const question = document.getElementById("question-input").value.trim();
+      const api_key = document.getElementById("api-key").value.trim();
+      if (!question) return;
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, top_k: 3, api_key })
+      });
+      const data = await res.json();
+      document.getElementById("answer-box").style.display = "block";
+      document.getElementById("answer-mode").textContent = data.mode === "gemini-rag" ? "Gemini RAG Modu" : "Yerel TF-IDF RAG Modu";
+      document.getElementById("answer-text").textContent = data.answer;
+      const srcBox = document.getElementById("sources-list");
+      srcBox.innerHTML = "";
+      data.sources.forEach(s => {
+        const div = document.createElement("div");
+        div.className = "source-chip";
+        div.innerHTML = `<strong>${s.doc_name} (s.${s.page}) • Skor: ${s.score}</strong><p class="muted" style="margin-top:4px;"></p>`;
+        div.querySelector("p").textContent = s.text;
+        srcBox.appendChild(div);
+      });
+    }
+
+    async function loadQuiz() {
+      const res = await fetch("/api/quiz?count=3");
+      const data = await res.json();
+      const box = document.getElementById("quiz-list");
+      box.innerHTML = "";
+      data.questions.forEach((q, i) => {
+        const div = document.createElement("div");
+        div.className = "source-chip";
+        div.innerHTML = `<strong>Soru ${i + 1} (${q.source}):</strong><p style="margin:4px 0;"></p><span class="muted"></span>`;
+        div.querySelector("p").textContent = q.question;
+        div.querySelector("span").textContent = `Referans: ${q.reference_answer}`;
+        box.appendChild(div);
+      });
+    }
+
+    refreshHealth();
+  </script>
+</body>
+</html>
